@@ -1,69 +1,61 @@
-const { getDb, admin } = require('../db/firestore');
+const { getDb, isUuid, unwrap } = require('../db/supabase');
 
-function messagesCol() {
-  return getDb().collection('messages');
-}
-
-function toMessage(doc) {
-  if (!doc.exists) return null;
-  return { id: doc.id, ...doc.data() };
+function messages() {
+  return getDb().from('messages');
 }
 
 async function createMessage({ channelId, userId, username, content }) {
-  const ref = messagesCol().doc();
-  await ref.set({
-    channel_id: channelId,
-    user_id: userId,
-    username,
-    content,
-    created_at: admin.firestore.Timestamp.now(),
-    edited_at: null,
-  });
-  const snap = await ref.get();
-  return toMessage(snap);
+  return unwrap(
+    await messages()
+      .insert({ channel_id: channelId, user_id: userId, username, content })
+      .select()
+      .single()
+  );
 }
 
 async function getMessageById(messageId) {
-  const snap = await messagesCol().doc(messageId).get();
-  return toMessage(snap);
+  if (!isUuid(messageId)) return null;
+  return unwrap(await messages().select().eq('id', messageId).maybeSingle());
 }
 
 // Cursor-based pagination, newest-first. `before` is a message id; results are
-// strictly older than that message, using (created_at, doc id) as the cursor
-// so ties at the same timestamp still page deterministically.
+// strictly older than that message, using (created_at, id) as the cursor so
+// ties at the same timestamp still page deterministically.
 async function getMessages({ channelId, before, limit }) {
-  let query = messagesCol()
-    .where('channel_id', '==', channelId)
-    .orderBy('created_at', 'desc')
-    .orderBy(admin.firestore.FieldPath.documentId(), 'desc');
+  let query = messages()
+    .select()
+    .eq('channel_id', channelId)
+    .order('created_at', { ascending: false })
+    .order('id', { ascending: false });
 
   if (before) {
-    const cursorSnap = await messagesCol().doc(before).get();
-    if (!cursorSnap.exists) return [];
-    query = query.startAfter(cursorSnap.data().created_at, cursorSnap.id);
+    const cursor = await getMessageById(before);
+    if (!cursor) return [];
+    const ts = cursor.created_at;
+    query = query.or(`created_at.lt."${ts}",and(created_at.eq."${ts}",id.lt.${cursor.id})`);
   }
 
-  const snap = await query.limit(limit).get();
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return unwrap(await query.limit(limit));
 }
 
 async function editMessage({ messageId, userId, content }) {
-  const ref = messagesCol().doc(messageId);
-  const snap = await ref.get();
-  if (!snap.exists || snap.data().user_id !== userId) return null;
-
-  const edited_at = admin.firestore.Timestamp.now();
-  await ref.update({ content, edited_at });
-  return { id: ref.id, ...snap.data(), content, edited_at };
+  if (!isUuid(messageId)) return null;
+  return unwrap(
+    await messages()
+      .update({ content, edited_at: new Date().toISOString() })
+      .eq('id', messageId)
+      .eq('user_id', userId)
+      .select()
+      .maybeSingle()
+  );
 }
 
 async function deleteMessage({ messageId, userId }) {
-  const ref = messagesCol().doc(messageId);
-  const snap = await ref.get();
-  if (!snap.exists || snap.data().user_id !== userId) return null;
-
-  await ref.delete();
-  return { id: ref.id, channel_id: snap.data().channel_id };
+  if (!isUuid(messageId)) return null;
+  const row = unwrap(
+    await messages().delete().eq('id', messageId).eq('user_id', userId).select('id, channel_id').maybeSingle()
+  );
+  return row ? { id: row.id, channel_id: row.channel_id } : null;
 }
 
 module.exports = { createMessage, getMessageById, getMessages, editMessage, deleteMessage };

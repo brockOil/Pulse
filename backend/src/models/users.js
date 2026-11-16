@@ -1,118 +1,82 @@
-const { getDb, admin } = require('../db/firestore');
+const { getDb, isUuid, unwrap, UNIQUE_VIOLATION } = require('../db/supabase');
 const { ApiError } = require('../utils/errors');
 
-function usersCol() {
-  return getDb().collection('users');
-}
-function usernamesCol() {
-  return getDb().collection('usernames'); // reservation docs: usernames/{username} -> { userId }
-}
-function emailsCol() {
-  return getDb().collection('emails'); // reservation docs: emails/{email} -> { userId }
+function users() {
+  return getDb().from('users');
 }
 
-function toPublicUser(doc) {
-  if (!doc) return null;
-  const data = doc.data ? doc.data() : doc;
-  const id = doc.id || data.id;
+function toPublicUser(row) {
+  if (!row) return null;
   return {
-    id,
-    username: data.username,
-    email: data.email,
-    avatar_url: data.avatar_url || null,
-    status: data.status || 'offline',
-    created_at: data.created_at,
+    id: row.id,
+    username: row.username,
+    email: row.email,
+    avatar_url: row.avatar_url || null,
+    status: row.status || 'offline',
+    created_at: row.created_at,
   };
 }
 
 async function createUser({ username, email, passwordHash }) {
-  const db = getDb();
-  const usernameRef = usernamesCol().doc(username);
-  const emailRef = emailsCol().doc(email);
-  const userRef = usersCol().doc();
+  const { data, error } = await users()
+    .insert({ username, email, password_hash: passwordHash })
+    .select()
+    .single();
 
-  await db.runTransaction(async (tx) => {
-    const [uSnap, eSnap] = await Promise.all([tx.get(usernameRef), tx.get(emailRef)]);
-    if (uSnap.exists || eSnap.exists) {
+  if (error) {
+    if (error.code === UNIQUE_VIOLATION) {
       throw new ApiError(409, 'username or email already in use', 'USER_EXISTS');
     }
-
-    const created_at = admin.firestore.Timestamp.now();
-    tx.set(userRef, {
-      username,
-      email,
-      password_hash: passwordHash,
-      avatar_url: null,
-      status: 'offline',
-      created_at,
-    });
-    tx.set(usernameRef, { userId: userRef.id });
-    tx.set(emailRef, { userId: userRef.id });
-  });
-
-  const snap = await userRef.get();
-  return { id: snap.id, ...snap.data() };
+    throw error;
+  }
+  return data;
 }
 
 async function findByUsername(username) {
-  const snap = await usersCol().where('username', '==', username).limit(1).get();
-  if (snap.empty) return null;
-  const doc = snap.docs[0];
-  return { id: doc.id, ...doc.data() };
+  return unwrap(await users().select().eq('username', username).maybeSingle());
 }
 
 async function findByEmail(email) {
-  const snap = await usersCol().where('email', '==', email).limit(1).get();
-  if (snap.empty) return null;
-  const doc = snap.docs[0];
-  return { id: doc.id, ...doc.data() };
+  return unwrap(await users().select().eq('email', email).maybeSingle());
 }
 
 async function findById(id) {
-  const doc = await usersCol().doc(id).get();
-  if (!doc.exists) return null;
-  return { id: doc.id, ...doc.data() };
+  if (!isUuid(id)) return null;
+  return unwrap(await users().select().eq('id', id).maybeSingle());
 }
 
 async function isUsernameTaken(username, excludingUserId) {
-  const snap = await usernamesCol().doc(username).get();
-  if (!snap.exists) return false;
-  if (excludingUserId && snap.data().userId === excludingUserId) return false;
+  const row = unwrap(await users().select('id').eq('username', username).maybeSingle());
+  if (!row) return false;
+  if (excludingUserId && row.id === excludingUserId) return false;
   return true;
 }
 
 async function updateUser(userId, fields) {
-  const db = getDb();
-  const userRef = usersCol().doc(userId);
+  const patch = {};
+  if (fields.username !== undefined) patch.username = fields.username;
+  if (fields.avatar_url !== undefined) patch.avatar_url = fields.avatar_url;
 
-  if (fields.username !== undefined) {
-    const currentSnap = await userRef.get();
-    if (!currentSnap.exists) throw new ApiError(404, 'user not found', 'NOT_FOUND');
-    const oldUsername = currentSnap.data().username;
-    const newUsernameRef = usernamesCol().doc(fields.username);
-    const oldUsernameRef = usernamesCol().doc(oldUsername);
-
-    await db.runTransaction(async (tx) => {
-      const newSnap = await tx.get(newUsernameRef);
-      if (newSnap.exists && newSnap.data().userId !== userId) {
-        throw new ApiError(409, 'username already in use', 'USERNAME_TAKEN');
-      }
-      tx.update(userRef, { username: fields.username });
-      tx.set(newUsernameRef, { userId });
-      if (oldUsername !== fields.username) tx.delete(oldUsernameRef);
-    });
+  if (Object.keys(patch).length === 0) {
+    const current = await findById(userId);
+    if (!current) throw new ApiError(404, 'user not found', 'NOT_FOUND');
+    return current;
   }
 
-  if (fields.avatar_url !== undefined) {
-    await userRef.update({ avatar_url: fields.avatar_url });
+  if (!isUuid(userId)) throw new ApiError(404, 'user not found', 'NOT_FOUND');
+  const { data, error } = await users().update(patch).eq('id', userId).select().maybeSingle();
+  if (error) {
+    if (error.code === UNIQUE_VIOLATION) {
+      throw new ApiError(409, 'username already in use', 'USERNAME_TAKEN');
+    }
+    throw error;
   }
-
-  const snap = await userRef.get();
-  return { id: snap.id, ...snap.data() };
+  if (!data) throw new ApiError(404, 'user not found', 'NOT_FOUND');
+  return data;
 }
 
 async function setStatus(userId, status) {
-  await usersCol().doc(userId).update({ status });
+  unwrap(await users().update({ status }).eq('id', userId));
 }
 
 module.exports = { createUser, findByUsername, findByEmail, findById, isUsernameTaken, updateUser, setStatus, toPublicUser };

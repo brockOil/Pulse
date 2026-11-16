@@ -20,7 +20,7 @@ router.post('/', async (req, res, next) => {
       return res.status(400).json({ message: 'name must be 1-100 characters', code: 'INVALID_NAME' });
     }
 
-    const botId = await bot.ensureBotUser();
+    const botId = bot.BOT_ENABLED ? await bot.ensureBotUser() : null;
     const server = await serversModel.createServer({
       name: name.trim(),
       ownerId: req.user.id,

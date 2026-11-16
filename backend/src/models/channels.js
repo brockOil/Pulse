@@ -1,39 +1,26 @@
-const { getDb, admin } = require('../db/firestore');
+const { getDb, isUuid, unwrap } = require('../db/supabase');
 
-function channelsCol() {
-  return getDb().collection('channels');
-}
-
-function toChannel(doc) {
-  if (!doc.exists) return null;
-  return { id: doc.id, ...doc.data() };
+function channels() {
+  return getDb().from('channels');
 }
 
 async function create({ serverId, name }) {
-  const ref = channelsCol().doc();
-  await ref.set({
-    server_id: serverId,
-    name,
-    type: 'text',
-    position: 0,
-    created_at: admin.firestore.Timestamp.now(),
-  });
-  const snap = await ref.get();
-  return toChannel(snap);
+  return unwrap(await channels().insert({ server_id: serverId, name }).select().single());
 }
 
 async function getById(channelId) {
-  const snap = await channelsCol().doc(channelId).get();
-  return toChannel(snap);
+  if (!isUuid(channelId)) return null;
+  return unwrap(await channels().select().eq('id', channelId).maybeSingle());
 }
 
 async function listByServer(serverId) {
-  const snap = await channelsCol()
-    .where('server_id', '==', serverId)
-    .orderBy('position', 'asc')
-    .orderBy('created_at', 'asc')
-    .get();
-  return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  return unwrap(
+    await channels()
+      .select()
+      .eq('server_id', serverId)
+      .order('position', { ascending: true })
+      .order('created_at', { ascending: true })
+  );
 }
 
 module.exports = { create, getById, listByServer };

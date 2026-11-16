@@ -2,8 +2,11 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const usersModel = require('../models/users');
 const messagesModel = require('../models/messages');
-const { toISO } = require('../utils/serialize');
+const realtime = require('../realtime/broadcast');
 
+// The bot is a planned feature and is off by default. Set BOT_ENABLED=true to
+// turn on @bot replies and auto-adding the bot user to new servers.
+const BOT_ENABLED = process.env.BOT_ENABLED === 'true';
 const BOT_USERNAME = process.env.BOT_USERNAME || 'bot';
 const GEMINI_API_KEY = process.env.GEMINI_API_KEY;
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -85,7 +88,8 @@ async function generateReply(channelId) {
 // Fire-and-forget: checks for an @bot mention and, if present, generates and
 // broadcasts a reply. Never throws — failures are logged and swallowed so a
 // down LLM endpoint can't break normal messaging.
-async function handleMentionIfAny({ io, channelId, senderId, content }) {
+async function handleMentionIfAny({ channelId, senderId, content }) {
+  if (!BOT_ENABLED) return;
   try {
     const id = await ensureBotUser();
     if (senderId === id) return; // never respond to the bot's own messages
@@ -99,17 +103,10 @@ async function handleMentionIfAny({ io, channelId, senderId, content }) {
       content: replyText,
     });
 
-    io.to(`channel:${channelId}`).emit('message:new', {
-      id: message.id,
-      channelId: message.channel_id,
-      userId: message.user_id,
-      username: message.username,
-      content: message.content,
-      created_at: toISO(message.created_at),
-    });
+    await realtime.messageNew(message);
   } catch (err) {
     console.error('bot reply failed:', err.message);
   }
 }
 
-module.exports = { ensureBotUser, handleMentionIfAny, BOT_USERNAME };
+module.exports = { ensureBotUser, handleMentionIfAny, BOT_USERNAME, BOT_ENABLED };

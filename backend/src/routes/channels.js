@@ -4,7 +4,9 @@ const { requireChannelMember } = require('../middleware/channelMembership');
 const channelsModel = require('../models/channels');
 const messagesModel = require('../models/messages');
 const bot = require('../bot');
-const { serializeDoc, toISO } = require('../utils/serialize');
+const realtime = require('../realtime/broadcast');
+const { runInBackground } = require('../utils/background');
+const { serializeDoc } = require('../utils/serialize');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -44,19 +46,12 @@ router.post('/:channelId/messages', requireChannelMember, async (req, res, next)
       content: content.trim(),
     });
 
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`channel:${req.params.channelId}`).emit('message:new', {
-        id: message.id,
-        channelId: message.channel_id,
-        userId: message.user_id,
-        username: message.username,
-        content: message.content,
-        created_at: toISO(message.created_at),
-      });
-
-      bot.handleMentionIfAny({ io, channelId: req.params.channelId, senderId: req.user.id, content: message.content });
-    }
+    // Publish before responding so other clients get it right away; the bot
+    // reply (slow LLM call) runs after the response is sent.
+    await realtime.messageNew(message);
+    runInBackground(
+      bot.handleMentionIfAny({ channelId: req.params.channelId, senderId: req.user.id, content: message.content })
+    );
 
     res.status(201).json(serializeDoc(message));
   } catch (err) {

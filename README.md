@@ -1,56 +1,30 @@
 # Pulse
 
-A Discord/Slack-style mobile messaging app MVP: React Native (Expo) + Node/Express/Socket.io + Firestore.
+A Discord/Slack-style mobile messaging app MVP: React Native (Expo) + Node/Express/Socket.io + Supabase (Postgres).
 
 ## Project layout
 
 ```
-backend/   Express + Socket.io API server, Firestore data layer
+backend/   Express + Socket.io API server, Supabase data layer
 mobile/    Expo React Native app
 ```
 
 ## Backend setup
 
-The backend uses Firestore (via `firebase-admin`) instead of a self-hosted database.
-Two ways to run it:
+The backend uses Supabase (Postgres) via `@supabase/supabase-js`.
 
-### Option A — local Firestore emulator (no real Firebase project needed)
-
+1. Create a project at supabase.com.
+2. In the dashboard open SQL Editor, paste the contents of `backend/supabase/schema.sql`, and run it.
+3. Project Settings -> API: copy the project URL and the `service_role` key.
+4. Then:
 ```
 cd backend
 npm install
-copy .env.example .env      # defaults already point FIRESTORE_EMULATOR_HOST at the emulator
-npm run emulators            # starts the Firestore emulator on :8080 (needs a JRE — see below)
+copy .env.example .env      # set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY
+npm run dev                  # API + Socket.io server on :3000 (nodemon)
 ```
 
-In a second terminal:
-```
-cd backend
-npm run dev                  # starts the API + Socket.io server on :3000 (nodemon)
-```
-
-The emulator needs a Java runtime. If you don't have one, download a portable JRE
-(no admin rights needed) and point `JAVA_HOME`/`PATH` at it for the session, e.g.:
-```
-# PowerShell
-$env:JAVA_HOME = "path\to\extracted\jre"
-$env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
-```
-Data in the emulator is in-memory and resets when it stops (add `--export-on-exit` /
-`--import` flags to `firebase emulators:start` if you want it to persist across runs).
-
-### Option B — real Firebase project
-
-1. Create a Firebase project and enable Firestore.
-2. Project Settings -> Service Accounts -> Generate new private key (downloads a JSON file).
-3. In `backend/.env`, set:
-   - `FIREBASE_PROJECT_ID` to your project ID
-   - `FIREBASE_SERVICE_ACCOUNT_JSON` to the full contents of that JSON file, as one line
-   - remove/comment out `FIRESTORE_EMULATOR_HOST`
-4. Deploy the indexes and rules once: `npx firebase deploy --only firestore:indexes,firestore:rules --project <your-project-id>`
-   (composite indexes are required for channel listing and message pagination —
-   see `backend/firestore.indexes.json`).
-5. `npm install && npm run dev`
+The `service_role` key bypasses Row Level Security and must stay server-side only.
 
 REST API is under `http://localhost:3000/api`, Socket.io on the same port/host.
 
@@ -99,8 +73,8 @@ Windows Firewall allows inbound connections to port 3000 if testing from a physi
 ## What's been verified
 
 - Full REST API (auth, servers, channels, messages, users) tested end-to-end against
-  a **real running Firestore emulator** via scripted HTTP calls — registration with
-  unique-username/email enforcement (Firestore transaction-based reservations),
+  a Firestore emulator (pre-Supabase migration) via scripted HTTP calls — registration with
+  unique-username/email enforcement,
   server/channel creation, invite-code join, ownership/membership enforcement,
   cursor-based message pagination, edit/delete ownership checks, and error paths.
 - Socket.io contract (connection auth, channel rooms, message broadcast including
@@ -109,7 +83,7 @@ Windows Firewall allows inbound connections to port 3000 if testing from a physi
 - Reconnection flow verified by simulating a disconnect, having a message arrive while
   offline, then reconnecting and confirming both the REST gap-fill and the live socket
   broadcast resume correctly.
-- Bot mention detection, Firestore-backed bot user auto-membership, and graceful
+- Bot mention detection, database-backed bot user auto-membership, and graceful
   failure handling verified end-to-end. The actual Gemini reply generation is
   untested pending a `GEMINI_API_KEY` — everything up to that call is confirmed
   working, and a missing/invalid key fails safely without affecting normal messaging.
@@ -117,9 +91,7 @@ Windows Firewall allows inbound connections to port 3000 if testing from a physi
   resolve with no build errors. Interactive UI testing on a physical device/emulator
   was not performed in this environment (none was available) — please click through the
   flow above once you have a device/emulator connected.
-- Not yet tested against a **real** (non-emulator) Firebase project — the emulator
-  faithfully implements the same Firestore API, but production credentials, IAM,
-  and network conditions are untested.
+- The Supabase data layer replaced Firestore after the checks above and has not been re-verified yet; re-run the flows against a real Supabase project.
 
 ## Out of scope for this MVP
 

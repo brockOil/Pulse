@@ -9,10 +9,11 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
+  AppState,
 } from 'react-native';
 import * as messagesApi from '../api/messages';
 import { useAuth } from '../context/AuthContext';
-import { useSocket } from '../context/SocketContext';
+import { supabase } from '../realtime/client';
 import MessageBubble from '../components/MessageBubble';
 import TypingIndicator from '../components/TypingIndicator';
 
@@ -22,8 +23,8 @@ const TYPING_EXPIRE_MS = 5000; // clear a stale "is typing" if no update arrives
 export default function ChannelViewScreen({ route, navigation }) {
   const { channelId, channelName } = route.params;
   const { user } = useAuth();
-  const { socket, connected, reconnectSignal, joinChannel, leaveChannel } = useSocket();
 
+  const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState([]); // newest-first, matches REST + inverted FlatList
   const [loadingInitial, setLoadingInitial] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
@@ -47,43 +48,38 @@ export default function ChannelViewScreen({ route, navigation }) {
     setLoadingInitial(true);
     try {
       const data = await messagesApi.getMessages(channelId, { limit: 50 });
-      setMessages(data);
+      // Merge rather than replace: a live message may have arrived while loading.
+      setMessages((prev) => mergeMessages(data, prev));
       setHasMore(data.length === 50);
     } finally {
       setLoadingInitial(false);
     }
-  }, [channelId]);
+  }, [channelId, mergeMessages]);
 
-  // Initial mount: fetch history + join the socket room.
   useEffect(() => {
     loadInitial();
   }, [loadInitial]);
 
-  useEffect(() => {
-    joinChannel(channelId);
-    return () => leaveChannel(channelId);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [channelId, connected]);
+  // Re-fetch recent messages to fill any gap (after a reconnect or the app
+  // returning to the foreground).
+  const refreshRecent = useCallback(() => {
+    messagesApi
+      .getMessages(channelId, { limit: 50 })
+      .then((data) => setMessages((prev) => mergeMessages(data, prev)))
+      .catch(() => {});
+  }, [channelId, mergeMessages]);
 
-  // Reconnection contract: re-join the room and re-fetch recent messages to fill
-  // any gap that opened up while the socket was disconnected.
-  const isFirstReconnectRef = useRef(true);
   useEffect(() => {
-    if (isFirstReconnectRef.current) {
-      isFirstReconnectRef.current = false;
-      return;
-    }
-    joinChannel(channelId);
-    messagesApi.getMessages(channelId, { limit: 50 }).then((data) => {
-      setMessages((prev) => mergeMessages(data, prev));
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') refreshRecent();
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reconnectSignal]);
+    return () => sub.remove();
+  }, [refreshRecent]);
 
-  // Socket event listeners
+  // Supabase Realtime: one broadcast channel per chat channel. The backend
+  // publishes message:new/updated/deleted; typing is sent client-to-client.
+  const realtimeRef = useRef(null);
   useEffect(() => {
-    if (!socket) return;
-
     const onNew = (msg) => {
       if (msg.channelId !== channelId) return;
       setMessages((prev) => {
@@ -115,18 +111,30 @@ export default function ChannelViewScreen({ route, navigation }) {
       });
     };
 
-    socket.on('message:new', onNew);
-    socket.on('message:updated', onUpdated);
-    socket.on('message:deleted', onDeleted);
-    socket.on('typing:update', onTyping);
+    let hasSubscribedOnce = false;
+    const rt = supabase.channel(`channel:${channelId}`);
+    rt.on('broadcast', { event: 'message:new' }, ({ payload }) => onNew(payload))
+      .on('broadcast', { event: 'message:updated' }, ({ payload }) => onUpdated(payload))
+      .on('broadcast', { event: 'message:deleted' }, ({ payload }) => onDeleted(payload))
+      .on('broadcast', { event: 'typing' }, ({ payload }) => onTyping(payload))
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setConnected(true);
+          // Anything sent between the first fetch and now (or while the
+          // connection was down) is picked up here.
+          if (hasSubscribedOnce) refreshRecent();
+          hasSubscribedOnce = true;
+        } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+          setConnected(false);
+        }
+      });
+    realtimeRef.current = rt;
 
     return () => {
-      socket.off('message:new', onNew);
-      socket.off('message:updated', onUpdated);
-      socket.off('message:deleted', onDeleted);
-      socket.off('typing:update', onTyping);
+      realtimeRef.current = null;
+      supabase.removeChannel(rt);
     };
-  }, [socket, channelId, user.id]);
+  }, [channelId, user.id, refreshRecent]);
 
   // Expire stale typing indicators (e.g. if a typing:stop event never arrived).
   useEffect(() => {
@@ -158,10 +166,18 @@ export default function ChannelViewScreen({ route, navigation }) {
     }
   };
 
+  const sendTyping = (isTyping) => {
+    realtimeRef.current?.send({
+      type: 'broadcast',
+      event: 'typing',
+      payload: { channelId, userId: user.id, username: user.username, isTyping },
+    });
+  };
+
   const stopTyping = () => {
     if (isTypingRef.current) {
       isTypingRef.current = false;
-      socket?.emit('typing:stop', { channelId });
+      sendTyping(false);
     }
     if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
   };
@@ -174,7 +190,7 @@ export default function ChannelViewScreen({ route, navigation }) {
     }
     if (!isTypingRef.current) {
       isTypingRef.current = true;
-      socket?.emit('typing:start', { channelId });
+      sendTyping(true);
     }
     if (typingStopTimerRef.current) clearTimeout(typingStopTimerRef.current);
     typingStopTimerRef.current = setTimeout(stopTyping, TYPING_STOP_DELAY);
@@ -186,17 +202,14 @@ export default function ChannelViewScreen({ route, navigation }) {
     setInput('');
     stopTyping();
 
-    if (socket && connected) {
-      socket.emit('message:send', { channelId, content });
-    } else {
-      // Fallback REST send per spec, for when the socket is briefly down.
-      try {
-        const msg = await messagesApi.sendMessageRest(channelId, content);
-        setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [msg, ...prev]));
-      } catch (err) {
-        // best-effort MVP: restore the input so the user can retry
-        setInput(content);
-      }
+    // Sending always goes through the REST API; the backend then broadcasts the
+    // message to everyone subscribed (including us, deduped by id).
+    try {
+      const msg = await messagesApi.sendMessageRest(channelId, content);
+      setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [msg, ...prev]));
+    } catch (err) {
+      // best-effort MVP: restore the input so the user can retry
+      setInput(content);
     }
   };
 

@@ -3,7 +3,6 @@ import { View, ActivityIndicator } from 'react-native';
 import { NavigationContainer, DarkTheme } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { useAuth } from '../context/AuthContext';
-import { SocketProvider } from '../context/SocketContext';
 
 import LoginScreen from '../screens/LoginScreen';
 import RegisterScreen from '../screens/RegisterScreen';
@@ -34,13 +33,11 @@ function AuthStack() {
 
 function AppStack() {
   return (
-    <SocketProvider>
-      <Stack.Navigator screenOptions={screenOptions}>
-        <Stack.Screen name="ServerList" component={ServerListScreen} />
-        <Stack.Screen name="ChannelList" component={ChannelListScreen} />
-        <Stack.Screen name="ChannelView" component={ChannelViewScreen} options={{ headerShown: true, headerStyle: { backgroundColor: '#1E1F22' }, headerTintColor: '#fff' }} />
-      </Stack.Navigator>
-    </SocketProvider>
+    <Stack.Navigator screenOptions={screenOptions}>
+      <Stack.Screen name="ServerList" component={ServerListScreen} />
+      <Stack.Screen name="ChannelList" component={ChannelListScreen} />
+      <Stack.Screen name="ChannelView" component={ChannelViewScreen} options={{ headerShown: true, headerStyle: { backgroundColor: '#1E1F22' }, headerTintColor: '#fff' }} />
+    </Stack.Navigator>
   );
 }
 

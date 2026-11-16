@@ -1,7 +1,8 @@
 const express = require('express');
 const { requireAuth } = require('../middleware/auth');
 const messagesModel = require('../models/messages');
-const { serializeDoc, toISO } = require('../utils/serialize');
+const realtime = require('../realtime/broadcast');
+const { serializeDoc } = require('../utils/serialize');
 
 const router = express.Router();
 router.use(requireAuth);
@@ -23,15 +24,7 @@ router.patch('/:messageId', async (req, res, next) => {
       return res.status(404).json({ message: 'message not found or not owned by you', code: 'NOT_FOUND' });
     }
 
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`channel:${message.channel_id}`).emit('message:updated', {
-        id: message.id,
-        channelId: message.channel_id,
-        content: message.content,
-        edited_at: toISO(message.edited_at),
-      });
-    }
+    await realtime.messageUpdated(message);
 
     res.json(serializeDoc(message));
   } catch (err) {
@@ -47,13 +40,7 @@ router.delete('/:messageId', async (req, res, next) => {
       return res.status(404).json({ message: 'message not found or not owned by you', code: 'NOT_FOUND' });
     }
 
-    const io = req.app.get('io');
-    if (io) {
-      io.to(`channel:${deleted.channel_id}`).emit('message:deleted', {
-        id: deleted.id,
-        channelId: deleted.channel_id,
-      });
-    }
+    await realtime.messageDeleted(deleted);
 
     res.status(204).send();
   } catch (err) {

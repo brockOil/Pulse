@@ -13,13 +13,15 @@
       "supportsTablet": true
     },
     "android": {
+      "package": "com.pulse.mobile",
       "adaptiveIcon": {
         "backgroundColor": "#1E1F22"
       }
     },
     "extra": {
-      "apiUrl": "http://localhost:3000/api",
-      "socketUrl": "http://localhost:3000"
+      "apiUrl": "https://YOUR-BACKEND.vercel.app/api",
+      "supabaseUrl": "https://qkwtcejxgmitriufykdj.supabase.co",
+      "supabaseKey": "PASTE_SB_PUBLISHABLE_KEY_HERE"
     }
   }
 }

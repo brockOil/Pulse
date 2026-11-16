@@ -1,10 +1,9 @@
-// Firestore Timestamp fields need converting to ISO strings for JSON responses
-// (mirrors what the pg driver used to hand back for TIMESTAMPTZ columns).
+// Normalizes timestamptz values from Postgres (e.g. "2026-01-01T00:00:00.123456+00:00")
+// to ISO strings with a trailing Z for JSON responses.
 function toISO(value) {
-  if (value && typeof value.toDate === 'function') {
-    return value.toDate().toISOString();
-  }
-  return value ?? null;
+  if (value == null) return null;
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? value : d.toISOString();
 }
 
 const TIMESTAMP_FIELDS = ['created_at', 'joined_at', 'edited_at'];
